@@ -9,10 +9,8 @@
  *   TTP223 touch OUT    -> GPIO 27
  *   Sound sensor DO     -> GPIO 26   (KY-037 / KY-038, set threshold with its pot)
  *
- * Test without sensors: Serial Monitor at 115200, send
- *   h = happy, s = surprised, z = sleepy, i = idle
- *   t = single tap, d = double tap, l = long press, w = wake-up animation
- *   m = mic monitor on/off (for setting the sound sensor's potentiometer)
+ * Serial Monitor: 115200 baud, line ending "Newline" (or "Both NL & CR").
+ * Type HELP for the command list.
  */
 
 #include <Wire.h>
@@ -32,8 +30,8 @@ Adafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);
 
 // ---------- Timing (ms) ----------
 const unsigned long DEBOUNCE_MS    = 30;
-const unsigned long TAP_MAX_MS     = 400;   // a double tap is made of two touches shorter than this
-const unsigned long DOUBLE_GAP_MS  = 350;   // max pause between those two touches
+const unsigned long TAP_MAX_MS     = 600;   // a double tap is made of two touches shorter than this
+const unsigned long DOUBLE_GAP_MS  = 550;   // max pause between those two touches
 const unsigned long PET_HOLD_MS    = 3000;
 const unsigned long TAP_HAPPY_MS   = 1800;
 const unsigned long HAPPY_MS       = 3000;  // long-press reaction
@@ -41,6 +39,9 @@ const unsigned long SURPRISED_MS   = 2200;
 const unsigned long WAKE_MS        = 1400;  // wake-up animation length
 const unsigned long SLEEP_AFTER_MS = 5UL * 60UL * 1000UL;  // use 15000 while testing
 const unsigned long QUIET_MS       = 400;   // mic must be silent this long before a clap counts
+const unsigned long CLAP_MAX_MS    = 300;   // a clap's burst is shorter than this; speech and music run longer
+const unsigned long CLAP_SETTLE_MS = 200;   // burst is over when the pin is quiet this long
+const int           CLAP_MAX_EDGES = 8;     // more pin changes than this = not a clap
 const unsigned long COOLDOWN_MS    = 2000;  // ignore claps for this long after returning to idle
 
 const int LX_EYE = 36, RX_EYE = 92;                 // eye centres (x)
@@ -59,14 +60,46 @@ bool touching = false;                       // debounced touch level
 bool micMonitor = false;
 
 volatile bool soundFlag = false;
-volatile unsigned long lastEdge = 0, edgeCount = 0;
+volatile unsigned long lastEdge = 0, edgeCount = 0, burstStart = 0;
+volatile int burstEdges = 0;
 
-// A clap is a change that follows silence. Continuous flicker never qualifies.
+// Records bursts of pin changes. A burst only starts after QUIET_MS of silence,
+// so continuous noise never begins one. analyzeSound() decides if it was a clap.
 void IRAM_ATTR onSound() {
   unsigned long n = millis();
-  if (n - lastEdge >= QUIET_MS) soundFlag = true;
+  if (burstEdges == 0) {
+    if (n - lastEdge < QUIET_MS) { lastEdge = n; edgeCount++; return; }
+    burstStart = n;
+  }
+  burstEdges++;
   lastEdge = n;
   edgeCount++;
+}
+
+void analyzeSound(unsigned long now) {
+  noInterrupts();
+  int edges = burstEdges;
+  unsigned long start = burstStart, last = lastEdge;
+  interrupts();
+  static int quietLevel = 0;                     // pin level when the room is silent
+  if (edges == 0) {
+    if (now - last >= QUIET_MS) quietLevel = digitalRead(SOUND_PIN);
+    return;
+  }
+  if (now - last < CLAP_SETTLE_MS) return;
+
+  // Pin still away from its quiet level = a sustained sound, wait for it to end
+  bool sustained = digitalRead(SOUND_PIN) != quietLevel;
+  if (sustained && now - start < 1500) return;
+
+  unsigned long dur = last - start;
+  bool clap = !sustained && dur <= CLAP_MAX_MS && edges <= CLAP_MAX_EDGES;
+  if (micMonitor) Serial.printf("sound burst: %d changes, %lu ms -> %s\n", edges, dur, clap ? "CLAP" : "ignored");
+  if (clap) soundFlag = true;
+
+  noInterrupts();
+  burstEdges = 0;
+  interrupts();
 }
 
 void setState(State s) {
@@ -249,6 +282,8 @@ void drawWaking(unsigned long ms) {
 // ---------- Touch gestures ----------
 // Returns each gesture exactly once. A single tap is reported only after the
 // double-tap window closes, so a double tap never fires two happy reactions.
+bool gestureDebug = true;                    // prints touch timings; set false when happy
+
 Gesture readGesture(unsigned long now) {
   static bool lastRaw = false, longFired = false, tapPending = false;
   static unsigned long rawSince = 0, pressAt = 0, releaseAt = 0;
@@ -259,13 +294,15 @@ Gesture readGesture(unsigned long now) {
   if (raw != touching && now - rawSince >= DEBOUNCE_MS) {
     touching = raw;
     if (touching) {
+      if (gestureDebug) Serial.printf("touch: gap since last release %lu ms\n", now - releaseAt);
       pressAt = now;
       longFired = false;
     } else if (!longFired) {
+      releaseAt = now;
+      if (gestureDebug) Serial.printf("touch: held %lu ms\n", now - pressAt);
       if (now - pressAt >= TAP_MAX_MS) { tapPending = false; return G_TAP; }  // slow pet
       if (tapPending)                  { tapPending = false; return G_DOUBLE; }
       tapPending = true;
-      releaseAt = now;
     }
   }
 
@@ -302,6 +339,7 @@ void onGesture(Gesture g) {
 void handleInputs(unsigned long now) {
   onGesture(readGesture(now));
   now = millis();
+  analyzeSound(now);
 
   bool sound = soundFlag;
   soundFlag = false;
@@ -326,27 +364,124 @@ void handleInputs(unsigned long now) {
   if (state == ST_IDLE && now - lastActivity >= SLEEP_AFTER_MS)  setState(ST_SLEEPY);
 }
 
-void handleSerial() {
-  if (!Serial.available()) return;
-  char c = Serial.read();
-  if (c == 'm') {
-    micMonitor = !micMonitor;
-    Serial.println(micMonitor ? "Mic monitor ON" : "Mic monitor OFF");
+// ---------- Serial commands ----------
+const char* stateName() {
+  switch (state) {
+    case ST_IDLE:      return "IDLE";
+    case ST_HAPPY:     return "HAPPY";
+    case ST_SURPRISED: return "SURPRISED";
+    case ST_SLEEPY:    return "SLEEPY";
+    default:           return "WAKING";
   }
-  if (c == 't') onGesture(G_TAP);
-  if (c == 'd') onGesture(G_DOUBLE);
-  if (c == 'l') onGesture(G_LONG);
-  if (c == 'w') { lastActivity = millis(); wakeUp(); }
-  if (c != 'h' && c != 's' && c != 'z' && c != 'i') return;
-  lastActivity = millis();
-  if (c == 'h') startHappy(true);
-  if (c == 's') setState(ST_SURPRISED);
-  if (c == 'z') setState(ST_SLEEPY);
-  if (c == 'i') setState(ST_IDLE);
+}
+
+void printHelp() {
+  Serial.println(F("Commands (type, then press Enter):"));
+  Serial.println(F("  HELP              this list"));
+  Serial.println(F("  STATUS            current state, timers and sensor levels"));
+  Serial.println(F("  MOOD HAPPY|SURPRISED|IDLE|SLEEPY"));
+  Serial.println(F("  SLEEP / WAKE      go to sleep / wake up (with animation)"));
+  Serial.println(F("  PET               same as a long press (excited happy)"));
+  Serial.println(F("  TAP / DOUBLE / LONG   fake a touch gesture"));
+  Serial.println(F("  SOUND TEST        fake a clap"));
+  Serial.println(F("  MIC               mic monitor on/off (sound sensor tuning)"));
+  Serial.println(F("  TOUCH DEBUG       touch timing output on/off"));
+  Serial.println(F("  POMODORO ...      not built yet"));
+}
+
+void printStatus() {
+  unsigned long now = millis();
+  unsigned long idleFor = now - lastActivity;
+  Serial.printf("State: %s (for %lu s)\n", stateName(), (now - stateStart) / 1000);
+  Serial.printf("No activity for: %lu s", idleFor / 1000);
+  if (state != ST_SLEEPY)
+    Serial.printf("  (sleeps in %lu s)\n", idleFor >= SLEEP_AFTER_MS ? 0UL : (SLEEP_AFTER_MS - idleFor) / 1000);
+  else
+    Serial.println();
+  Serial.printf("Touch pin: %d   Mic pin: %d   Mic changes so far: %lu\n",
+                digitalRead(TOUCH_PIN), digitalRead(SOUND_PIN), edgeCount);
+  Serial.printf("Mic monitor: %s   Touch debug: %s   Uptime: %lu s\n",
+                micMonitor ? "ON" : "OFF", gestureDebug ? "ON" : "OFF", now / 1000);
+}
+
+void runCommand(String line) {
+  line.trim();
+  line.toUpperCase();
+  if (line.length() == 0) return;
+
+  // old single-letter shortcuts still work
+  if (line == "H") line = "MOOD HAPPY";
+  else if (line == "S") line = "MOOD SURPRISED";
+  else if (line == "Z") line = "SLEEP";
+  else if (line == "I") line = "MOOD IDLE";
+  else if (line == "T") line = "TAP";
+  else if (line == "D") line = "DOUBLE";
+  else if (line == "L") line = "LONG";
+  else if (line == "W") line = "WAKE";
+  else if (line == "M") line = "MIC";
+
+  unsigned long now = millis();
+  if (line == "HELP" || line == "?") { printHelp(); return; }
+  if (line == "STATUS")              { printStatus(); return; }
+
+  if (line.startsWith("MOOD ")) {
+    String m = line.substring(5);
+    m.trim();
+    lastActivity = now;
+    if      (m == "HAPPY")     startHappy(true);
+    else if (m == "SURPRISED") setState(ST_SURPRISED);
+    else if (m == "IDLE")      setState(ST_IDLE);
+    else if (m == "SLEEPY")    setState(ST_SLEEPY);
+    else { Serial.println(F("Unknown mood. Try HAPPY, SURPRISED, IDLE or SLEEPY.")); return; }
+    Serial.printf("Mood: %s\n", m.c_str());
+    return;
+  }
+
+  if (line == "SLEEP") {
+    if (state == ST_SLEEPY) Serial.println(F("Already asleep."));
+    else { setState(ST_SLEEPY); Serial.println(F("Going to sleep.")); }
+  } else if (line == "WAKE") {
+    if (state == ST_SLEEPY) { lastActivity = now; wakeUp(); Serial.println(F("Waking up.")); }
+    else Serial.println(F("Already awake."));
+  } else if (line == "PET" || line == "LONG") {
+    onGesture(G_LONG);
+  } else if (line == "TAP") {
+    onGesture(G_TAP);
+  } else if (line == "DOUBLE") {
+    onGesture(G_DOUBLE);
+  } else if (line == "SOUND TEST") {
+    soundReadyAt = 0;
+    soundFlag = true;
+    Serial.println(F("Fake clap sent."));
+  } else if (line == "MIC") {
+    micMonitor = !micMonitor;
+    Serial.println(micMonitor ? F("Mic monitor ON") : F("Mic monitor OFF"));
+  } else if (line == "TOUCH DEBUG") {
+    gestureDebug = !gestureDebug;
+    Serial.println(gestureDebug ? F("Touch debug ON") : F("Touch debug OFF"));
+  } else if (line.startsWith("POMODORO")) {
+    Serial.println(F("Pomodoro is not built yet."));
+  } else {
+    Serial.println(F("Unknown command. Type HELP."));
+  }
+}
+
+void handleSerial() {
+  static String buf;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      runCommand(buf);
+      buf = "";
+    } else if (buf.length() < 40) {
+      buf += c;
+    }
+  }
 }
 
 void setup() {
   Serial.begin(115200);
+  Serial.println(F("Cyber Pet online. Type HELP for commands."));
   pinMode(TOUCH_PIN, INPUT_PULLDOWN);
   pinMode(SOUND_PIN, INPUT_PULLDOWN);
 
