@@ -11,6 +11,7 @@
  *
  * Test without sensors: Serial Monitor at 115200, send
  *   h = happy, s = surprised, z = sleepy, i = idle
+ *   t = single tap, d = double tap, l = long press, w = wake-up animation
  *   m = mic monitor on/off (for setting the sound sensor's potentiometer)
  */
 
@@ -30,9 +31,14 @@
 Adafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);
 
 // ---------- Timing (ms) ----------
+const unsigned long DEBOUNCE_MS    = 30;
+const unsigned long TAP_MAX_MS     = 400;   // a double tap is made of two touches shorter than this
+const unsigned long DOUBLE_GAP_MS  = 350;   // max pause between those two touches
 const unsigned long PET_HOLD_MS    = 3000;
-const unsigned long HAPPY_MS       = 3000;
+const unsigned long TAP_HAPPY_MS   = 1800;
+const unsigned long HAPPY_MS       = 3000;  // long-press reaction
 const unsigned long SURPRISED_MS   = 2200;
+const unsigned long WAKE_MS        = 1400;  // wake-up animation length
 const unsigned long SLEEP_AFTER_MS = 5UL * 60UL * 1000UL;  // use 15000 while testing
 const unsigned long QUIET_MS       = 400;   // mic must be silent this long before a clap counts
 const unsigned long COOLDOWN_MS    = 2000;  // ignore claps for this long after returning to idle
@@ -40,12 +46,15 @@ const unsigned long COOLDOWN_MS    = 2000;  // ignore claps for this long after 
 const int LX_EYE = 36, RX_EYE = 92;                 // eye centres (x)
 
 // ---------- State ----------
-enum State { ST_IDLE, ST_HAPPY, ST_SURPRISED, ST_SLEEPY };
+enum State { ST_IDLE, ST_HAPPY, ST_SURPRISED, ST_SLEEPY, ST_WAKING };
 State state = ST_IDLE;
 
-unsigned long stateStart = 0, lastActivity = 0, soundReadyAt = 0, touchStart = 0;
+unsigned long stateStart = 0, lastActivity = 0, soundReadyAt = 0;
 unsigned long happyLength = HAPPY_MS;
-bool wasTouching = false, petFired = false;
+bool bigHappy = false;                       // true = long press: longer, with hearts
+
+enum Gesture { G_NONE, G_TAP, G_DOUBLE, G_LONG };
+bool touching = false;                       // debounced touch level
 
 bool micMonitor = false;
 
@@ -63,9 +72,16 @@ void IRAM_ATTR onSound() {
 void setState(State s) {
   state = s;
   stateStart = millis();
-  happyLength = HAPPY_MS;
   if (s == ST_IDLE) soundReadyAt = stateStart + COOLDOWN_MS;
 }
+
+void startHappy(bool big) {
+  bigHappy = big;
+  happyLength = big ? HAPPY_MS : TAP_HAPPY_MS;
+  setState(ST_HAPPY);
+}
+
+void wakeUp() { setState(ST_WAKING); }       // sleepy -> wake-up animation -> idle
 
 // ---------- Helpers ----------
 float clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
@@ -131,7 +147,7 @@ void drawHappy(unsigned long ms) {
       display.fillCircle(xs[i], lroundf(mixf(76, 44, p) + bounce), 24, SSD1306_BLACK);
   }
 
-  if (p > 0.9f) {
+  if (bigHappy && p > 0.9f) {
     heart(10,  lroundf(56 - ((ms % 1400) / 1400.0f) * 48));
     heart(117, lroundf(56 - (((ms + 700) % 1400) / 1400.0f) * 48));
   }
@@ -206,39 +222,107 @@ void reportMic(unsigned long now) {
   lastReport = now;
 }
 
+// ---------- Wake-up: stir, half open, heavy blink, pop open, settle ----------
+void drawWaking(unsigned long ms) {
+  float t = ms, open, pop = 0;
+  if (ms < 200)       open = 0;
+  else if (ms < 600)  open = mixf(0.0f, 0.7f, ease((t - 200) / 400));
+  else if (ms < 800)  open = mixf(0.7f, 0.0f, ease((t - 600) / 200));   // one slow blink
+  else if (ms < 1000) open = mixf(0.0f, 1.0f, ease((t - 800) / 200));
+  else {
+    open = 1;
+    pop = expf(-(t - 1000) / 90) * cosf((t - 1000) / 45) * 4;           // little spring
+  }
+
+  int drop = lroundf((1 - open) * 10);
+  const int xs[2] = { LX_EYE, RX_EYE };
+  for (int i = 0; i < 2; i++) {
+    if (open > 0.08f) {
+      eye(xs[i], 32 + drop / 2.0f, 34 + pop, 36 + pop * 1.5f);
+      box(xs[i] - 22, 0, 44, 14 + drop / 2.0f + 36 * (1 - open), SSD1306_BLACK);  // eyelid
+    } else {
+      display.fillRoundRect(xs[i] - 17, 43, 34, 5, 2, SSD1306_WHITE);
+    }
+  }
+}
+
+// ---------- Touch gestures ----------
+// Returns each gesture exactly once. A single tap is reported only after the
+// double-tap window closes, so a double tap never fires two happy reactions.
+Gesture readGesture(unsigned long now) {
+  static bool lastRaw = false, longFired = false, tapPending = false;
+  static unsigned long rawSince = 0, pressAt = 0, releaseAt = 0;
+
+  bool raw = digitalRead(TOUCH_PIN) == HIGH;
+  if (raw != lastRaw) { lastRaw = raw; rawSince = now; }
+
+  if (raw != touching && now - rawSince >= DEBOUNCE_MS) {
+    touching = raw;
+    if (touching) {
+      pressAt = now;
+      longFired = false;
+    } else if (!longFired) {
+      if (now - pressAt >= TAP_MAX_MS) { tapPending = false; return G_TAP; }  // slow pet
+      if (tapPending)                  { tapPending = false; return G_DOUBLE; }
+      tapPending = true;
+      releaseAt = now;
+    }
+  }
+
+  if (touching && !longFired && now - pressAt >= PET_HOLD_MS) {
+    longFired = true;
+    tapPending = false;
+    return G_LONG;
+  }
+  if (tapPending && !touching && !raw && now - releaseAt > DOUBLE_GAP_MS) {
+    tapPending = false;
+    return G_TAP;
+  }
+  return G_NONE;
+}
+
+void onGesture(Gesture g) {
+  if (g == G_NONE) return;
+  lastActivity = millis();
+
+  if (g == G_LONG) {
+    Serial.println("Gesture: long press");
+    startHappy(true);
+  } else if (g == G_DOUBLE) {
+    Serial.println("Gesture: double tap");
+    if (state == ST_SLEEPY) wakeUp(); else setState(ST_SLEEPY);
+  } else {
+    Serial.println("Gesture: single tap");
+    if (state == ST_SLEEPY) wakeUp();            // one tap just wakes
+    else startHappy(false);
+  }
+}
+
 // ---------- Inputs and state flow ----------
 void handleInputs(unsigned long now) {
-  bool touching = digitalRead(TOUCH_PIN) == HIGH;
+  onGesture(readGesture(now));
+  now = millis();
+
   bool sound = soundFlag;
   soundFlag = false;
 
-  if (touching && !wasTouching) { touchStart = now; petFired = false; }
-  wasTouching = touching;
-
-  if (state == ST_SLEEPY) {                 // any touch or sound wakes to idle
-    if (touching || (sound && now - stateStart > 1000)) {
-      lastActivity = now;
-      setState(ST_IDLE);
-    }
-    return;
-  }
-
   if (touching) {
     lastActivity = now;
-    if (!petFired && now - touchStart >= PET_HOLD_MS) {
-      petFired = true;
-      setState(ST_HAPPY);
-    }
-    if (state == ST_HAPPY && petFired) {          // stay happy while petted
+    if (state == ST_HAPPY && bigHappy) {          // stay happy while petted
       happyLength = max((unsigned long)HAPPY_MS, now - stateStart + 1000);
     }
-  } else if (sound && (long)(now - soundReadyAt) >= 0) {
-    lastActivity = now;
-    if (state == ST_IDLE) setState(ST_SURPRISED);
+  } else if (sound) {
+    if (state == ST_SLEEPY) {
+      if (now - stateStart > 1000) { lastActivity = now; wakeUp(); }
+    } else if ((long)(now - soundReadyAt) >= 0) {
+      lastActivity = now;
+      if (state == ST_IDLE) setState(ST_SURPRISED);
+    }
   }
 
   if (state == ST_HAPPY && now - stateStart >= happyLength)       setState(ST_IDLE);
   if (state == ST_SURPRISED && now - stateStart >= SURPRISED_MS) setState(ST_IDLE);
+  if (state == ST_WAKING && now - stateStart >= WAKE_MS)         setState(ST_IDLE);
   if (state == ST_IDLE && now - lastActivity >= SLEEP_AFTER_MS)  setState(ST_SLEEPY);
 }
 
@@ -249,9 +333,13 @@ void handleSerial() {
     micMonitor = !micMonitor;
     Serial.println(micMonitor ? "Mic monitor ON" : "Mic monitor OFF");
   }
+  if (c == 't') onGesture(G_TAP);
+  if (c == 'd') onGesture(G_DOUBLE);
+  if (c == 'l') onGesture(G_LONG);
+  if (c == 'w') { lastActivity = millis(); wakeUp(); }
   if (c != 'h' && c != 's' && c != 'z' && c != 'i') return;
   lastActivity = millis();
-  if (c == 'h') setState(ST_HAPPY);
+  if (c == 'h') startHappy(true);
   if (c == 's') setState(ST_SURPRISED);
   if (c == 'z') setState(ST_SLEEPY);
   if (c == 'i') setState(ST_IDLE);
@@ -274,7 +362,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(SOUND_PIN), onSound, CHANGE);
 
   lastActivity = millis();
-  setState(ST_IDLE);
+  setState(ST_WAKING);                    // power-up: wake animation, then idle
 }
 
 void loop() {
@@ -290,6 +378,7 @@ void loop() {
     case ST_HAPPY:     drawHappy(t);     break;
     case ST_SURPRISED: drawSurprised(t); break;
     case ST_SLEEPY:    drawSleepy(t);    break;
+    case ST_WAKING:    drawWaking(t);    break;
   }
   display.display();
   delay(15);
