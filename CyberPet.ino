@@ -335,13 +335,62 @@ void pomoUpdate(unsigned long now) {
 }
 
 void drawPomodoroBar(unsigned long now) {
-  if (pomoPhase == PM_IDLE || state == ST_SLEEPY) return;
+  if (pomoPhase == PM_IDLE || state == ST_SLEEPY || state == ST_IDLE) return;  // IDLE shows the full timer screen
   if (pomoPaused && (now / 500) % 2) return;       // blink while paused
   float frac = clamp01((float)pomoElapsed(now) / (float)pomoLen);
   int w = lroundf((pomoPhase == PM_FOCUS ? frac : 1 - frac) * 128);
   for (int x = 0; x < 128; x += 4) display.drawPixel(x, 63, SSD1306_WHITE);   // track
   if (pomoPhase == PM_FOCUS) box(0, 62, w, 2);
   else for (int x = 0; x < w; x++) if (x % 6 < 4) box(x, 62, 1, 2);            // dashed
+}
+
+// Full-screen timer shown instead of the eyes while a session is running.
+// Touch and clap reactions still show the eyes briefly, then the timer returns.
+void drawTextCentered(const char* txt, int y, int size) {
+  int w = (int)strlen(txt) * 6 * size - size;      // 5x7 font: 6 px per char, minus trailing gap
+  display.setTextSize(size);
+  display.setCursor((128 - w) / 2, y);
+  display.print(txt);
+}
+
+void drawPomodoroScreen(unsigned long now) {
+  unsigned long el  = min(pomoElapsed(now), pomoLen);
+  unsigned long sec = (pomoLen - el + 999) / 1000;           // round up so it never shows 0:00 early
+  unsigned long mm = sec / 60, ss = sec % 60;
+  int cycles = max(1, pomoCycles);
+  int doneInCycle = min(pomoDone, cycles);
+
+  display.setTextColor(SSD1306_WHITE);
+
+  // header: phase on the left, PAUSED or session number on the right
+  char hdr[12];
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print(pomoName());
+  if (pomoPaused) snprintf(hdr, sizeof hdr, "PAUSED");
+  else            snprintf(hdr, sizeof hdr, "%d/%d", min(pomoPhase == PM_FOCUS ? doneInCycle + 1 : doneInCycle, cycles), cycles);
+  display.setCursor(128 - (int)strlen(hdr) * 6 + 1, 0);
+  display.print(hdr);
+
+  // time, blinking while paused; drops to size 3 for 100+ minute sessions
+  char tm[16];
+  snprintf(tm, sizeof tm, "%lu:%02lu", mm, ss);
+  if (!pomoPaused || (now / 500) % 2 == 0) drawTextCentered(tm, mm >= 100 ? 16 : 14, mm >= 100 ? 3 : 4);
+
+  // progress bar: fills during focus, drains during breaks
+  float frac = clamp01((float)el / (float)pomoLen);
+  int w = lroundf((pomoPhase == PM_FOCUS ? frac : 1 - frac) * 124);
+  display.drawRect(0, 47, 128, 8, SSD1306_WHITE);
+  box(2, 49, w, 4);
+
+  // session dots: filled = finished, ring = still to do
+  if (cycles <= 10) {
+    int x0 = 64 - (cycles * 10 - 4) / 2 + 3;
+    for (int i = 0; i < cycles; i++) {
+      if (i < doneInCycle) display.fillCircle(x0 + i * 10, 60, 2, SSD1306_WHITE);
+      else                 display.drawCircle(x0 + i * 10, 60, 2, SSD1306_WHITE);
+    }
+  }
 }
 
 void pomodoroCommand(String arg) {
@@ -631,7 +680,7 @@ void loop() {
 
   display.clearDisplay();
   switch (state) {
-    case ST_IDLE:      drawIdle(t);      break;
+    case ST_IDLE:      if (pomoPhase != PM_IDLE) drawPomodoroScreen(millis()); else drawIdle(t); break;
     case ST_HAPPY:     drawHappy(t);     break;
     case ST_SURPRISED: drawSurprised(t); break;
     case ST_SLEEPY:    drawSleepy(t);    break;
