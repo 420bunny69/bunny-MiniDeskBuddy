@@ -279,6 +279,117 @@ void drawWaking(unsigned long ms) {
   }
 }
 
+// ---------- Pomodoro timer ----------
+// Runs beside the eyes: the pet keeps its normal expressions while a bar along the
+// bottom edge shows progress. Focus fills left to right; breaks drain (dashed).
+enum PomoPhase { PM_IDLE, PM_FOCUS, PM_SHORT, PM_LONG };   // PM_IDLE = no session running
+
+unsigned long pomoFocusMin = 25, pomoShortMin = 5, pomoLongMin = 15;
+int           pomoCycles   = 4;                    // focus sessions before a long break
+unsigned long pomoUnitMs   = 60000UL;              // 1 "minute"; POMODORO FAST makes it 1 s for testing
+
+PomoPhase     pomoPhase = PM_IDLE;
+bool          pomoPaused = false;
+unsigned long pomoStart = 0, pomoLen = 0, pomoPausedAt = 0;
+int           pomoDone = 0;                        // focus sessions finished in this cycle
+
+// Audio hook: replaced by real speaker output in the audio phase.
+void playSound(const char* name) { Serial.printf("[sound] %s\n", name); }
+
+bool pomoActive() { return pomoPhase != PM_IDLE && !pomoPaused; }
+unsigned long pomoElapsed(unsigned long now) { return pomoPaused ? pomoPausedAt : now - pomoStart; }
+
+const char* pomoName() {
+  switch (pomoPhase) {
+    case PM_FOCUS: return "FOCUS";
+    case PM_SHORT: return "SHORT BREAK";
+    case PM_LONG:  return "LONG BREAK";
+    default:       return "OFF";
+  }
+}
+
+void pomoBegin(PomoPhase p, unsigned long now) {
+  pomoPhase = p;
+  pomoLen = (p == PM_FOCUS ? pomoFocusMin : p == PM_SHORT ? pomoShortMin : pomoLongMin) * pomoUnitMs;
+  pomoStart = now;
+  pomoPaused = false;
+}
+
+void pomoUpdate(unsigned long now) {
+  if (!pomoActive() || now - pomoStart < pomoLen) return;
+  lastActivity = now;
+  if (pomoPhase == PM_FOCUS) {
+    pomoDone++;
+    bool longBreak = (pomoDone % pomoCycles) == 0;
+    Serial.printf("Focus session %d done. %s break starts.\n", pomoDone, longBreak ? "Long" : "Short");
+    playSound("pomodoro done");
+    startHappy(true);                              // celebrate
+    pomoBegin(longBreak ? PM_LONG : PM_SHORT, now);
+  } else {
+    if (pomoPhase == PM_LONG) pomoDone = 0;
+    pomoPhase = PM_IDLE;
+    Serial.println(F("Break over. POMODORO START for the next focus session."));
+    playSound("break over");
+    wakeUp();                                      // perky 'back to work' cue
+  }
+}
+
+void drawPomodoroBar(unsigned long now) {
+  if (pomoPhase == PM_IDLE || state == ST_SLEEPY) return;
+  if (pomoPaused && (now / 500) % 2) return;       // blink while paused
+  float frac = clamp01((float)pomoElapsed(now) / (float)pomoLen);
+  int w = lroundf((pomoPhase == PM_FOCUS ? frac : 1 - frac) * 128);
+  for (int x = 0; x < 128; x += 4) display.drawPixel(x, 63, SSD1306_WHITE);   // track
+  if (pomoPhase == PM_FOCUS) box(0, 62, w, 2);
+  else for (int x = 0; x < w; x++) if (x % 6 < 4) box(x, 62, 1, 2);            // dashed
+}
+
+void pomodoroCommand(String arg) {
+  unsigned long now = millis();
+  if (arg == "START") {
+    if (pomoPhase == PM_IDLE) {
+      pomoBegin(PM_FOCUS, now);
+      Serial.printf("Focus started: %lu min.\n", pomoFocusMin);
+    } else if (pomoPaused) {
+      pomoStart = now - pomoPausedAt;
+      pomoPaused = false;
+      Serial.printf("Resumed %s.\n", pomoName());
+    } else {
+      Serial.println(F("Already running."));
+      return;
+    }
+    lastActivity = now;
+    playSound("pomodoro start");
+  } else if (arg == "STOP") {
+    if (pomoPhase == PM_IDLE) { Serial.println(F("Nothing running.")); return; }
+    if (!pomoPaused) { pomoPausedAt = now - pomoStart; pomoPaused = true; }
+    Serial.println(F("Paused. POMODORO START resumes, POMODORO RESET cancels."));
+  } else if (arg == "RESET") {
+    pomoPhase = PM_IDLE;
+    pomoPaused = false;
+    pomoDone = 0;
+    Serial.println(F("Pomodoro reset."));
+  } else if (arg == "FAST") {
+    pomoUnitMs = (pomoUnitMs == 60000UL) ? 1000UL : 60000UL;
+    Serial.println(pomoUnitMs == 1000UL ? F("Test speed: 1 minute = 1 second. Applies to the next phase.")
+                                        : F("Normal speed."));
+  } else if (arg.startsWith("SET ")) {
+    String rest = arg.substring(4);
+    int sp = rest.indexOf(' ');
+    String key = sp < 0 ? rest : rest.substring(0, sp);
+    long v = sp < 0 ? 0 : rest.substring(sp + 1).toInt();
+    if (v < 1 || v > 180) { Serial.println(F("Use: POMODORO SET FOCUS|SHORT|LONG|CYCLES <1-180>")); return; }
+    if      (key == "FOCUS")  pomoFocusMin = v;
+    else if (key == "SHORT")  pomoShortMin = v;
+    else if (key == "LONG")   pomoLongMin = v;
+    else if (key == "CYCLES") pomoCycles = v;
+    else { Serial.println(F("Use: POMODORO SET FOCUS|SHORT|LONG|CYCLES <1-180>")); return; }
+    Serial.printf("Set %s = %ld (applies to the next phase).\n", key.c_str(), v);
+  } else {
+    Serial.println(F("POMODORO START | STOP | RESET | FAST | SET FOCUS|SHORT|LONG|CYCLES <n>"));
+  }
+}
+
 // ---------- Touch gestures ----------
 // Returns each gesture exactly once. A single tap is reported only after the
 // double-tap window closes, so a double tap never fires two happy reactions.
@@ -361,7 +472,7 @@ void handleInputs(unsigned long now) {
   if (state == ST_HAPPY && now - stateStart >= happyLength)       setState(ST_IDLE);
   if (state == ST_SURPRISED && now - stateStart >= SURPRISED_MS) setState(ST_IDLE);
   if (state == ST_WAKING && now - stateStart >= WAKE_MS)         setState(ST_IDLE);
-  if (state == ST_IDLE && now - lastActivity >= SLEEP_AFTER_MS)  setState(ST_SLEEPY);
+  if (state == ST_IDLE && !pomoActive() && now - lastActivity >= SLEEP_AFTER_MS) setState(ST_SLEEPY);
 }
 
 // ---------- Serial commands ----------
@@ -386,7 +497,9 @@ void printHelp() {
   Serial.println(F("  SOUND TEST        fake a clap"));
   Serial.println(F("  MIC               mic monitor on/off (sound sensor tuning)"));
   Serial.println(F("  TOUCH DEBUG       touch timing output on/off"));
-  Serial.println(F("  POMODORO ...      not built yet"));
+  Serial.println(F("  POMODORO START|STOP|RESET   start/resume, pause, cancel"));
+  Serial.println(F("  POMODORO SET FOCUS|SHORT|LONG|CYCLES <n>   change lengths (minutes)"));
+  Serial.println(F("  POMODORO FAST     test speed: 1 minute = 1 second"));
 }
 
 void printStatus() {
@@ -398,6 +511,12 @@ void printStatus() {
     Serial.printf("  (sleeps in %lu s)\n", idleFor >= SLEEP_AFTER_MS ? 0UL : (SLEEP_AFTER_MS - idleFor) / 1000);
   else
     Serial.println();
+  if (pomoPhase == PM_IDLE) Serial.printf("Pomodoro: off (%d/%d focus sessions done)\n", pomoDone, pomoCycles);
+  else {
+    unsigned long el = pomoElapsed(now), left = pomoLen > el ? (pomoLen - el) / 1000 : 0;
+    Serial.printf("Pomodoro: %s%s, %lu:%02lu left (%d/%d focus sessions done)\n", pomoName(),
+                  pomoPaused ? " (paused)" : "", left / 60, left % 60, pomoDone, pomoCycles);
+  }
   Serial.printf("Touch pin: %d   Mic pin: %d   Mic changes so far: %lu\n",
                 digitalRead(TOUCH_PIN), digitalRead(SOUND_PIN), edgeCount);
   Serial.printf("Mic monitor: %s   Touch debug: %s   Uptime: %lu s\n",
@@ -460,7 +579,9 @@ void runCommand(String line) {
     gestureDebug = !gestureDebug;
     Serial.println(gestureDebug ? F("Touch debug ON") : F("Touch debug OFF"));
   } else if (line.startsWith("POMODORO")) {
-    Serial.println(F("Pomodoro is not built yet."));
+    String arg = line.substring(8);
+    arg.trim();
+    pomodoroCommand(arg);
   } else {
     Serial.println(F("Unknown command. Type HELP."));
   }
@@ -503,6 +624,7 @@ void setup() {
 void loop() {
   handleSerial();
   handleInputs(millis());
+  pomoUpdate(millis());
   reportMic(millis());
 
   unsigned long t = millis() - stateStart;
@@ -515,6 +637,7 @@ void loop() {
     case ST_SLEEPY:    drawSleepy(t);    break;
     case ST_WAKING:    drawWaking(t);    break;
   }
+  drawPomodoroBar(millis());
   display.display();
   delay(15);
 }
