@@ -139,10 +139,3 @@ The ESP32 is Bunny's brain. It reads the sensors, runs the interaction logic, an
 
 Ideas, bug reports, and pull requests are welcome. Open an issue to start a discussion.
 
-## 📄 License
-
-Add your license here (for example, MIT) and include a `LICENSE` file in the repo.
-
----
-
-<p align="center">Made with 💙 and a lot of blinking pixels.</p>
