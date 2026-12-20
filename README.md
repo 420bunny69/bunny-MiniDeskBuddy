@@ -128,9 +128,8 @@ The ESP32 is Bunny's brain. It reads the sensors, runs the interaction logic, an
 - [x] Touch interaction
 - [x] Sound-triggered interaction
 - [x] Inactivity-based sleep mode
-- [ ] Bluetooth connectivity with an Android app
 - [ ] Wi-Fi notifications
-- [ ] Pomodoro timer with focus and break reminders
+- [x] Pomodoro timer with focus and break reminders
 - [ ] Remote customization
 
 ---
