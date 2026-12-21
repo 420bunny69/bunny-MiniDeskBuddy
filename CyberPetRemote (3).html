@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyber Pet remote</title>
+<style>
+  :root {
+    --bg: #05090d; --panel: #0b141b; --line: #173039; --text: #dff9ff; --muted: #7fa3ad;
+    --cyan: #5ff3ff; --cyan-dim: #1b5f68; --warn: #ffb86b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--text);
+    font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 520px; margin: 0 auto; display: grid; gap: 14px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; letter-spacing: .02em; }
+  h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  button {
+    font: inherit; color: var(--text); background: transparent; border: 1px solid var(--cyan-dim);
+    border-radius: 8px; padding: 10px 12px; min-height: 44px; cursor: pointer;
+  }
+  button:hover:not(:disabled) { border-color: var(--cyan); }
+  button:active:not(:disabled) { background: #0f2a31; }
+  button:disabled { opacity: .35; cursor: default; }
+  button.primary { background: var(--cyan); color: #04181c; border-color: var(--cyan); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #8ff7ff; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .status { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .stat small { display: block; color: var(--muted); font-size: 12px; }
+  .stat b { font-size: 20px; font-weight: 600; color: var(--cyan); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #3b4a50; margin-right: 6px; }
+  .dot.on { background: var(--cyan); }
+  label { display: block; font-size: 12px; color: var(--muted); }
+  input[type=number], input[type=text] {
+    width: 100%; font: inherit; color: var(--text); background: #060d12;
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; min-height: 44px;
+  }
+  input:focus { outline: 2px solid var(--cyan-dim); border-color: var(--cyan); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row > * { flex: 1; }
+  #log {
+    height: 180px; overflow-y: auto; margin: 0 0 10px; padding: 10px; background: #060d12;
+    border: 1px solid var(--line); border-radius: 8px; font: 13px/1.45 ui-monospace, Menlo, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; color: #b8e9f0;
+  }
+  #log .me { color: var(--cyan); }
+  #log .sys { color: var(--muted); }
+  .note { font-size: 13px; color: var(--warn); margin: 0; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span class="dot" id="dot"></span>Cyber Pet</h1>
+    <button class="primary" id="connect">Connect</button>
+  </header>
+
+  <p class="note hide" id="unsupported">
+    This browser can't use Bluetooth. Open this page in Chrome on Android or on a computer, over HTTPS (or as a local file on a computer).
+  </p>
+
+  <section class="card status" aria-live="polite">
+    <div class="stat"><small>Mood</small><b id="st-state">Not connected</b></div>
+    <div class="stat"><small>Pomodoro</small><b id="st-pomo">-</b></div>
+  </section>
+
+  <section class="card">
+    <h2>Mood</h2>
+    <div class="grid3">
+      <button data-cmd="MOOD HAPPY">Happy</button>
+      <button data-cmd="MOOD SURPRISED">Surprised</button>
+      <button data-cmd="MOOD IDLE">Idle</button>
+      <button data-cmd="MOOD SAD">Sad</button>
+      <button data-cmd="SLEEP">Sleep</button>
+      <button data-cmd="WAKE">Wake</button>
+      <button data-cmd="PET">Pet</button>
+      <button data-cmd="MIC OFF">Mute mic</button>
+      <button data-cmd="MIC ON">Unmute mic</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Pomodoro</h2>
+    <div class="grid3">
+      <button class="primary" data-cmd="POMODORO START">Start</button>
+      <button data-cmd="POMODORO STOP">Pause</button>
+      <button data-cmd="POMODORO RESET">Reset</button>
+    </div>
+    <div class="grid4" style="margin-top:12px">
+      <div><label for="f">Focus</label><input id="f" type="number" min="1" max="180" value="25" inputmode="numeric"></div>
+      <div><label for="s">Short</label><input id="s" type="number" min="1" max="180" value="5" inputmode="numeric"></div>
+      <div><label for="l">Long</label><input id="l" type="number" min="1" max="180" value="15" inputmode="numeric"></div>
+      <div><label for="c">Cycles</label><input id="c" type="number" min="1" max="180" value="4" inputmode="numeric"></div>
+    </div>
+    <div class="row"><button id="apply">Apply times (minutes)</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Message to pet (Wi-Fi)</h2>
+    <label for="topic">ntfy topic (same as NTFY_TOPIC in the sketch)</label>
+    <input id="topic" type="text" placeholder="cyberpet-change-me-1234" autocomplete="off">
+    <label for="mtitle" style="margin-top:10px">Title (optional)</label>
+    <input id="mtitle" type="text" maxlength="20" autocomplete="off">
+    <label for="mtext" style="margin-top:10px">Message</label>
+    <input id="mtext" type="text" maxlength="120" placeholder="Drink some water" autocomplete="off">
+    <label for="mwhen" style="margin-top:10px">Send at (optional, makes it a reminder, up to 3 days ahead)</label>
+    <input id="mwhen" type="datetime-local">
+    <div class="row"><button class="primary" id="msend">Send</button></div>
+    <p id="mnote" style="margin:8px 0 0;font-size:13px;color:var(--muted)"></p>
+  </section>
+
+  <section class="card">
+    <h2>Console</h2>
+    <div id="log" role="log"></div>
+    <form id="form" class="row" style="margin-top:0">
+      <input id="cmd" type="text" placeholder="HELP" autocomplete="off" autocapitalize="characters" aria-label="Command">
+      <button type="submit" style="flex:0 0 auto">Send</button>
+    </form>
+  </section>
+</main>
+
+<script>
+const SVC = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RX  = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';   // phone -> pet
+const TX  = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';   // pet -> phone
+
+const $ = id => document.getElementById(id);
+const enc = new TextEncoder(), dec = new TextDecoder();
+let device = null, rx = null, buf = '', queue = Promise.resolve();
+
+const controls = () => document.querySelectorAll('[data-cmd], #apply, #cmd, #form button');
+
+function log(text, cls) {
+  const line = document.createElement('div');
+  if (cls) line.className = cls;
+  line.textContent = text;
+  const box = $('log');
+  box.appendChild(line);
+  while (box.childNodes.length > 200) box.removeChild(box.firstChild);
+  box.scrollTop = box.scrollHeight;
+}
+
+function setConnected(on) {
+  $('dot').classList.toggle('on', on);
+  $('connect').textContent = on ? 'Disconnect' : 'Connect';
+  controls().forEach(el => { el.disabled = !on; });
+  if (!on) { $('st-state').textContent = 'Not connected'; $('st-pomo').textContent = '-'; }
+}
+
+function handleLine(line) {
+  line = line.trim();
+  if (!line) return;
+  let m;
+  if ((m = line.match(/^state:\s*(.+)$/i))) {
+    const s = m[1].toLowerCase();
+    $('st-state').textContent = s.charAt(0).toUpperCase() + s.slice(1);
+    return;
+  }
+  if ((m = line.match(/^pomodoro:\s*(.+)$/i))) {
+    $('st-pomo').textContent = m[1].toLowerCase().replace(/^\w/, c => c.toUpperCase());
+    return;
+  }
+  log(line, line.startsWith('>') ? 'me' : '');
+}
+
+function onNotify(e) {
+  buf += dec.decode(e.target.value);
+  let i;
+  while ((i = buf.indexOf('\n')) >= 0) { handleLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+}
+
+// Bluetooth allows one operation at a time, so writes go through a queue.
+function send(cmd) {
+  if (!rx) return Promise.resolve();
+  queue = queue.then(async () => {
+    const data = enc.encode(cmd);
+    try {
+      if (rx.writeValueWithoutResponse) await rx.writeValueWithoutResponse(data);
+      else await rx.writeValue(data);
+    } catch (err) {
+      log('Send failed: ' + err.message, 'sys');
+    }
+  });
+  return queue;
+}
+
+async function connect() {
+  try {
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC] }, { namePrefix: 'CyberPet' }],
+      optionalServices: [SVC]
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      rx = null; setConnected(false); log('Disconnected. Tap Connect to reconnect.', 'sys');
+    });
+    log('Connecting...', 'sys');
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+    rx = await svc.getCharacteristic(RX);
+    const tx = await svc.getCharacteristic(TX);
+    tx.addEventListener('characteristicvaluechanged', onNotify);
+    await tx.startNotifications();
+    buf = '';
+    setConnected(true);
+  } catch (err) {
+    if (err.name !== 'NotFoundError') log('Could not connect: ' + err.message, 'sys');
+    rx = null; setConnected(false);
+  }
+}
+
+$('connect').addEventListener('click', () => {
+  if (device && device.gatt.connected) device.gatt.disconnect(); else connect();
+});
+
+document.querySelectorAll('[data-cmd]').forEach(b => b.addEventListener('click', () => send(b.dataset.cmd)));
+
+$('apply').addEventListener('click', async () => {
+  const vals = { FOCUS: $('f').value, SHORT: $('s').value, LONG: $('l').value, CYCLES: $('c').value };
+  for (const [key, v] of Object.entries(vals)) {
+    const n = parseInt(v, 10);
+    if (!(n >= 1 && n <= 180)) { log(key + ' must be 1 to 180.', 'sys'); return; }
+    await send('POMODORO SET ' + key + ' ' + n);
+  }
+});
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = $('cmd').value.trim();
+  if (v) send(v);
+  $('cmd').value = '';
+});
+
+try { $('topic').value = localStorage.getItem('topic') || ''; } catch (e) {}
+const mnote = t => { $('mnote').textContent = t; };
+$('msend').addEventListener('click', async () => {
+  const topic = $('topic').value.trim(), text = $('mtext').value.trim(), title = $('mtitle').value.trim(), when = $('mwhen').value;
+  if (!topic || !text) { mnote('Enter the topic and a message.'); return; }
+  try { localStorage.setItem('topic', topic); } catch (e) {}
+  const headers = {};
+  if (title) headers['Title'] = title;
+  if (when) {
+    const ts = Math.floor(new Date(when).getTime() / 1000);
+    if (!(ts > Date.now() / 1000 + 10)) { mnote('Pick a time in the future.'); return; }
+    headers['X-Delay'] = String(ts);
+  }
+  try {
+    const r = await fetch('https://ntfy.sh/' + encodeURIComponent(topic), { method: 'POST', body: text, headers });
+    mnote(r.ok ? (when ? 'Reminder scheduled.' : 'Sent. The pet checks every 15 seconds.') : 'ntfy.sh answered ' + r.status + '.');
+  } catch (err) { mnote('Could not send: ' + err.message); }
+});
+
+if (!navigator.bluetooth) { $('unsupported').classList.remove('hide'); $('connect').disabled = true; }
+setConnected(false);
+log('Tap Connect and pick CyberPet. Your phone needs Bluetooth and location turned on.', 'sys');
+</script>
+</body>
+</html>
