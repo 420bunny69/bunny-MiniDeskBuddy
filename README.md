@@ -52,8 +52,8 @@
 | OLED | GND | GND |
 | OLED | SDA | GPIO 21 |
 | OLED | SCL | GPIO 22 |
-| Touch sensor | OUT | GPIO __ |
-| Sound sensor | DO | GPIO __ |
+| Touch sensor | OUT | GPIO 27 |
+| Sound sensor | DO | GPIO 26 |
 
 ---
 
