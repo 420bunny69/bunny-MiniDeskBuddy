@@ -50,8 +50,8 @@
 |---|---|---|
 | OLED | VCC | 3V3 |
 | OLED | GND | GND |
-| OLED | SDA | GPIO __ |
-| OLED | SCL | GPIO __ |
+| OLED | SDA | GPIO 21 |
+| OLED | SCL | GPIO 22 |
 | Touch sensor | OUT | GPIO __ |
 | Sound sensor | DO | GPIO __ |
 
