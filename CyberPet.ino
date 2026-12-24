@@ -25,6 +25,8 @@
 #include <BLE2902.h>
 #endif
 
+struct BuzzerNote;
+
 // ---------- Hardware ----------
 #define SCREEN_W   128
 #define SCREEN_H   64
@@ -33,6 +35,7 @@
 #define SCL_PIN    22
 #define TOUCH_PIN  27
 #define SOUND_PIN  26
+#define BUZZER_PIN 25
 
 
 Adafruit_SSD1306 display(SCREEN_W, SCREEN_H, &Wire, -1);
@@ -68,7 +71,10 @@ const unsigned long SURPRISED_MS   = 2200;
 const unsigned long WAKE_EYES_MS   = 1550;  // eyes stir, blink, pop open, then shut for the greeting
 const unsigned long GREET_MS       = 2800;  // greeting text on screen
 const unsigned long WAKE_MS        = WAKE_EYES_MS + GREET_MS;   // whole wake-up
-const unsigned long SLEEP_AFTER_MS = 5UL * 60UL * 1000UL;  // use 15000 while testing
+const unsigned long SLEEP_AFTER_MS      = 5UL * 60UL * 1000UL;        // use 15000 while testing
+const unsigned long LOOK_SLEEP_AFTER_MS = 1UL * 60UL * 60UL * 1000UL; // 1 hour in look mode
+const unsigned long STUDY_MSG_EVERY_MS  = 30UL * 60UL * 1000UL;       // 30 min gap in study mode
+const unsigned long STUDY_MSG_SHOW_MS   = 15UL * 1000UL;              // 15 s display
 const unsigned long SAD_SHOW_MS    = 10UL * 60UL * 1000UL; // sad eyes stay this long, then it dozes off sad
 unsigned long sadAfterMs           = 30UL * 60UL * 1000UL; // not petted this long -> sad (SAD AFTER <min> changes it)
 const unsigned long CLAP_SETTLE_MS = 200;   // burst is over when the pin is quiet this long
@@ -85,10 +91,13 @@ const int LX_EYE = 36, RX_EYE = 92;                 // eye centres (x)
 
 // ---------- State ----------
 enum State { ST_IDLE, ST_HAPPY, ST_SURPRISED, ST_SLEEPY, ST_WAKING, ST_SAD, ST_MESSAGE };
+enum Mode { MD_NORMAL, MD_STUDY, MD_LOOK };
 enum PomoPhase { PM_IDLE, PM_FOCUS, PM_SHORT, PM_LONG };   // PM_IDLE = no session running
 enum IdleAct { IA_NONE, IA_CONFUSED };    // random extras played while idle
-struct Msg { char t[24]; char m[122]; uint8_t kind; };   // kind 0 = normal message, 1 = water reminder
+struct Msg { char t[24]; char m[122]; uint8_t kind; };   // kind 0 = normal message, 1 water, 2 food, 3 miss you, 4 study                    // one message for the screen
 State state = ST_IDLE;
+Mode mode = MD_NORMAL;
+unsigned long nextStudyMsgAt = 0;
 
 unsigned long stateStart = 0, lastActivity = 0, soundReadyAt = 0;
 unsigned long happyLength = HAPPY_MS;
@@ -107,6 +116,7 @@ enum Gesture { G_NONE, G_TAP, G_DOUBLE, G_LONG };
 bool touching = false;                       // debounced touch level
 
 bool micMonitor = false;
+bool micOn = true;                           // MIC OFF = sound is ignored, so claps never wake or startle the pet
 volatile bool bleConnected = false;          // phone linked over BLE
 
 volatile bool soundFlag = false;
@@ -186,10 +196,13 @@ void analyzeSound(unsigned long now) {
   interrupts();
 }
 
+void playSound(const char* name);
+
 void setState(State s) {
   state = s;
   stateStart = millis();
   if (s == ST_IDLE) soundReadyAt = stateStart + COOLDOWN_MS;
+  if (s == ST_SAD)  playSound("sad");
 }
 
 // Any touch counts as petting: it cheers the pet up straight away.
@@ -205,9 +218,50 @@ void startHappy(bool big) {
   bigHappy = big;
   happyLength = big ? HAPPY_MS : TAP_HAPPY_MS;
   setState(ST_HAPPY);
+  if (!big) playSound("happy");
 }
 
-void wakeUp() { setState(ST_WAKING); }       // sleepy -> wake-up animation -> idle
+// ---------- Buzzer (non-blocking melodies on GPIO 25) ----------
+struct BuzzerNote { uint16_t freq; uint16_t ms; };
+const BuzzerNote* bzSeq = nullptr;
+int bzLen = 0, bzIdx = 0;
+unsigned long bzNextAt = 0;
+
+void buzzerPlay(const BuzzerNote* seq, int len) {
+  bzSeq = seq;
+  bzLen = len;
+  bzIdx = 0;
+  bzNextAt = millis();
+}
+
+void buzzerUpdate(unsigned long now) {
+  if (!bzSeq || (long)(now - bzNextAt) < 0) return;
+  if (bzIdx >= bzLen) {
+    noTone(BUZZER_PIN);
+    bzSeq = nullptr;
+    return;
+  }
+  uint16_t f = bzSeq[bzIdx].freq;
+  uint16_t d = bzSeq[bzIdx].ms;
+  if (f > 0) tone(BUZZER_PIN, f);
+  else       noTone(BUZZER_PIN);
+  bzNextAt = now + d;
+  bzIdx++;
+}
+
+static const BuzzerNote MEL_WAKE[]      = { {523, 110}, {0, 30}, {659, 110}, {0, 30}, {784, 170} };
+static const BuzzerNote MEL_POMO_START[]= { {659, 90},  {0, 25}, {880, 120} };
+static const BuzzerNote MEL_POMO_DONE[] = { {523, 100}, {0, 25}, {659, 100}, {0, 25}, {784, 100}, {0, 25}, {1047, 200} };
+static const BuzzerNote MEL_BREAK_OVER[]= { {784, 110}, {0, 25}, {988, 110}, {0, 25}, {1047, 200} };
+static const BuzzerNote MEL_MIC_ON[]    = { {880, 70},  {0, 20}, {1175, 100} };
+static const BuzzerNote MEL_MIC_OFF[]   = { {880, 70},  {0, 20}, {587, 100} };
+static const BuzzerNote MEL_HAPPY[]     = { {988, 65},  {0, 35}, {1319, 85} };
+static const BuzzerNote MEL_SAD[]       = { {294, 220}, {0, 40}, {220, 350} };
+static const BuzzerNote MEL_WATER[]     = { {659, 60},  {0, 25}, {880, 60},  {0, 25}, {1175, 110} };
+
+void playSound(const char* name);
+
+void wakeUp() { setState(ST_WAKING); playSound("wake"); }   // sleepy -> wake-up animation -> idle
 
 // ---------- Helpers ----------
 float clamp01(float v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
@@ -268,14 +322,35 @@ bool drawIdleAct(unsigned long ms) {
   return true;
 }
 
+// ---------- Glasses overlay (study mode) ----------
+void drawGlasses(float cx1, float cx2, float cy) {
+  const int gw = 44, gh = 42, r = 6;
+  int y0 = lroundf(cy) - gh / 2;
+  int x1 = lroundf(cx1) - gw / 2;
+  int x2 = lroundf(cx2) - gw / 2;
+  display.drawRoundRect(x1, y0, gw, gh, r, SSD1306_WHITE);
+  display.drawRoundRect(x1 + 1, y0 + 1, gw - 2, gh - 2, max(1, r - 1), SSD1306_WHITE);
+  display.drawRoundRect(x2, y0, gw, gh, r, SSD1306_WHITE);
+  display.drawRoundRect(x2 + 1, y0 + 1, gw - 2, gh - 2, max(1, r - 1), SSD1306_WHITE);
+  int by = lroundf(cy) - 2;
+  display.fillRect(x1 + gw, by, x2 - (x1 + gw), 3, SSD1306_WHITE);
+  display.fillRect(0, by, x1, 3, SSD1306_WHITE);
+  display.fillRect(x2 + gw, by, SCREEN_W - (x2 + gw), 3, SSD1306_WHITE);
+}
+
 // ---------- Idle: breathe, glance, blink ----------
 void drawIdle(unsigned long ms) {
-  if (idleAct != IA_NONE && drawIdleAct(millis() - idleActStart)) return;
+  if (mode == MD_NORMAL && idleAct != IA_NONE && drawIdleAct(millis() - idleActStart)) return;
   float t = ms % 7000;
 
-  float lx = 0;                                   // glance offset
-  if (t > 1500 && t < 3200) lx = -12 * ease((t - 1500) / 150) * (1 - ease((t - 3050) / 150));
-  if (t > 3600 && t < 5200) lx =  12 * ease((t - 3600) / 150) * (1 - ease((t - 5050) / 150));
+  float lx = 0, ly = 0;                           // glance / wobble offset
+  if (mode == MD_LOOK) {
+    lx = sinf(ms / 1300.0f) * 1.5f + sinf(ms / 530.0f) * 0.6f;
+    ly = cosf(ms / 1700.0f) * 1.0f;
+  } else {
+    if (t > 1500 && t < 3200) lx = -12 * ease((t - 1500) / 150) * (1 - ease((t - 3050) / 150));
+    if (t > 3600 && t < 5200) lx =  12 * ease((t - 3600) / 150) * (1 - ease((t - 5050) / 150));
+  }
 
   float k = 1;                                    // 1 = open, 0 = shut
   const int blinks[3] = { 800, 5800, 6100 };      // last two = double blink
@@ -285,12 +360,13 @@ void drawIdle(unsigned long ms) {
   }
 
   int breathe = sinf(ms / 500.0f) > 0 ? 0 : 1;
-  float growL = max(0.0f, -lx) / 3;               // leading eye grows
-  float growR = max(0.0f,  lx) / 3;
+  float growL = (mode == MD_LOOK) ? 0 : max(0.0f, -lx) / 3;  // leading eye grows
+  float growR = (mode == MD_LOOK) ? 0 : max(0.0f,  lx) / 3;
   float w = 34 + (1 - k) * 6;                     // squash and stretch
 
-  eye(LX_EYE + lx, 32 + breathe, w, max(4.0f, (36 + growL) * k));
-  eye(RX_EYE + lx, 32 + breathe, w, max(4.0f, (36 + growR) * k));
+  eye(LX_EYE + lx, 32 + breathe + ly, w, max(4.0f, (36 + growL) * k));
+  eye(RX_EYE + lx, 32 + breathe + ly, w, max(4.0f, (36 + growR) * k));
+  if (mode == MD_STUDY) drawGlasses(LX_EYE + lx, RX_EYE + lx, 32 + breathe + ly);
 }
 
 // ---------- Happy: smiling arcs, bounce, hearts ----------
@@ -396,7 +472,15 @@ void reportMic(unsigned long now) {
 }
 
 void micCommand(String arg) {
-  if (arg == "LEARN") {
+  if (arg == "OFF") {
+    micOn = false;
+    playSound("mic off");
+    Out.println(F("Mic OFF: claps are ignored."));
+  } else if (arg == "ON") {
+    micOn = true;
+    playSound("mic on");
+    Out.println(F("Mic ON: it listens for claps again."));
+  } else if (arg == "LEARN") {
     learnUntil = millis() + 15000UL;
     learnCount = 0; learnMaxEdges = 0; learnMaxMs = 0;
     Out.println(F("Learning for 15 s: clap normally about 5 times, a second or two apart."));
@@ -414,7 +498,7 @@ void micCommand(String arg) {
     else { Out.println(F("Use: MIC SET MAXMS 100-1000 | EDGES 2-40 | QUIET 100-1500")); return; }
     Out.printf("Set %s = %ld\n", key.c_str(), v);
   } else {
-    Out.println(F("MIC | MIC LEARN | MIC RESET | MIC SET MAXMS|EDGES|QUIET <n>"));
+    Out.println(F("MIC ON | MIC OFF | MIC | MIC LEARN | MIC RESET | MIC SET MAXMS|EDGES|QUIET <n>"));
   }
 }
 
@@ -459,12 +543,11 @@ void drawSad(unsigned long ms) {
   }
 }
 
-// ---------- Wake-up greeting: types "hello vanshika" with a beating heart ----------
-const char* GREET_1 = "hello";
-const char* GREET_2 = "Bunnie";
+// ---------- Wake-up greeting: types "hello!" ----------
+const char* GREET_1 = "hello!";
 
 void drawGreeting(unsigned long ms) {
-  const int n1 = strlen(GREET_1), n2 = strlen(GREET_2);
+  const int n1 = strlen(GREET_1);
   int typed = ms / 90;                                // one character every 90 ms
   char line[12];
 
@@ -473,20 +556,8 @@ void drawGreeting(unsigned long ms) {
 
   int a = min(typed, n1);
   memcpy(line, GREET_1, a); line[a] = 0;
-  display.setCursor((128 - (n1 * 12 - 2)) / 2, 10);
+  display.setCursor((128 - (n1 * 12 - 2)) / 2, 24);
   display.print(line);
-
-  int b = constrain(typed - n1, 0, n2);
-  memcpy(line, GREET_2, b); line[b] = 0;
-  const int x2 = (128 - (n2 * 12 - 2 + 6 + 9)) / 2;   // name + gap + heart, centred together
-  display.setCursor(x2, 34);
-  display.print(line);
-
-  unsigned long heartAt = (n1 + n2) * 90UL + 130;
-  if (ms >= heartAt) {
-    bool beat = ((ms - heartAt) % 700) < 160;         // quick pulse every 0.7 s
-    heartSized(x2 + n2 * 12 - 2 + 6 + 4, 39, beat ? 3 : 2);
-  }
 }
 
 // ---------- Wake-up: stir, half open, heavy blink, pop open, settle, greet ----------
@@ -528,8 +599,18 @@ bool          pomoPaused = false;
 unsigned long pomoStart = 0, pomoLen = 0, pomoPausedAt = 0;
 int           pomoDone = 0;                        // focus sessions finished in this cycle
 
-// Audio hook: replaced by real speaker output in the audio phase.
-void playSound(const char* name) { Out.printf("[sound] %s\n", name); }
+void playSound(const char* name) {
+  Out.printf("[sound] %s\n", name);
+  if      (strcmp(name, "wake") == 0)           buzzerPlay(MEL_WAKE,       sizeof(MEL_WAKE) / sizeof(BuzzerNote));
+  else if (strcmp(name, "pomodoro start") == 0) buzzerPlay(MEL_POMO_START, sizeof(MEL_POMO_START) / sizeof(BuzzerNote));
+  else if (strcmp(name, "pomodoro done") == 0)  buzzerPlay(MEL_POMO_DONE,  sizeof(MEL_POMO_DONE) / sizeof(BuzzerNote));
+  else if (strcmp(name, "break over") == 0)     buzzerPlay(MEL_BREAK_OVER, sizeof(MEL_BREAK_OVER) / sizeof(BuzzerNote));
+  else if (strcmp(name, "mic on") == 0)         buzzerPlay(MEL_MIC_ON,     sizeof(MEL_MIC_ON) / sizeof(BuzzerNote));
+  else if (strcmp(name, "mic off") == 0)        buzzerPlay(MEL_MIC_OFF,    sizeof(MEL_MIC_OFF) / sizeof(BuzzerNote));
+  else if (strcmp(name, "happy") == 0)          buzzerPlay(MEL_HAPPY,      sizeof(MEL_HAPPY) / sizeof(BuzzerNote));
+  else if (strcmp(name, "sad") == 0)            buzzerPlay(MEL_SAD,        sizeof(MEL_SAD) / sizeof(BuzzerNote));
+  else if (strcmp(name, "water") == 0)          buzzerPlay(MEL_WATER,      sizeof(MEL_WATER) / sizeof(BuzzerNote));
+}
 
 bool pomoActive() { return pomoPhase != PM_IDLE && !pomoPaused; }
 unsigned long pomoElapsed(unsigned long now) { return pomoPaused ? pomoPausedAt : now - pomoStart; }
@@ -716,6 +797,10 @@ Gesture readGesture(unsigned long now) {
 
 void onGesture(Gesture g) {
   if (g == G_NONE) return;
+  if (mode == MD_STUDY) {
+    if (g == G_TAP && state == ST_MESSAGE) { setState(ST_IDLE); msgDismissAt = millis(); }
+    return;
+  }
   lastActivity = millis();
   petted();
   if (g == G_TAP && millis() - msgDismissAt < 1500) return;                              // that tap already dismissed a message
@@ -740,19 +825,23 @@ void handleInputs(unsigned long now) {
   now = millis();
   analyzeSound(now);
 
-  bool sound = soundFlag;
+  bool sound = soundFlag && micOn && mode != MD_STUDY;
   soundFlag = false;
 
   if (touching) {
-    lastActivity = now;
-    petted();
-    if (state == ST_MESSAGE && now - stateStart > 800) { setState(ST_IDLE); msgDismissAt = now; }   // a touch dismisses the message
-    if (state == ST_HAPPY && bigHappy) {          // stay happy while petted
-      happyLength = max((unsigned long)HAPPY_MS, now - stateStart + 1000);
+    if (mode == MD_STUDY) {
+      if (state == ST_MESSAGE && now - stateStart > 800) { setState(ST_IDLE); msgDismissAt = now; }
+    } else {
+      lastActivity = now;
+      petted();
+      if (state == ST_MESSAGE && now - stateStart > 800) { setState(ST_IDLE); msgDismissAt = now; }   // a touch dismisses the message
+      if (state == ST_HAPPY && bigHappy) {          // stay happy while petted
+        happyLength = max((unsigned long)HAPPY_MS, now - stateStart + 1000);
+      }
     }
   } else if (sound) {
     if (state == ST_SLEEPY) {
-      if (now - stateStart > 1000) { lastActivity = now; wakeUp(); }
+      if (mode != MD_LOOK && now - stateStart > 1000) { lastActivity = now; wakeUp(); }
     } else if ((long)(now - soundReadyAt) >= 0) {
       lastActivity = now;
       if (state == ST_IDLE || state == ST_SAD || state == ST_SURPRISED) setState(ST_SURPRISED);   // a new clap restarts the startle
@@ -762,11 +851,12 @@ void handleInputs(unsigned long now) {
   if (state == ST_HAPPY && now - stateStart >= happyLength)       setState(ST_IDLE);
   if (state == ST_SURPRISED && now - stateStart >= SURPRISED_MS) setState(ST_IDLE);
   if (state == ST_WAKING && now - stateStart >= WAKE_MS)         setState(ST_IDLE);
-  if (state == ST_MESSAGE && msgNow.kind == 0 && now - stateStart >= msgShowMs) setState(ST_IDLE);   // reminders wait for a tap
-  if (state == ST_IDLE && !pomoActive() && now - lastActivity >= SLEEP_AFTER_MS) setState(ST_SLEEPY);
+  if (state == ST_MESSAGE && (msgNow.kind == 0 || msgNow.kind == 4) && now - stateStart >= msgShowMs) setState(ST_IDLE);   // reminders wait for a tap
+  unsigned long sleepTimeout = (mode == MD_LOOK) ? LOOK_SLEEP_AFTER_MS : SLEEP_AFTER_MS;
+  if (state == ST_IDLE && !pomoActive() && mode != MD_STUDY && now - lastActivity >= sleepTimeout) setState(ST_SLEEPY);
 
   // Loneliness: no petting for sadAfterMs -> sad eyes until it is petted.
-  if (pomoActive()) lastPetAt = now;                       // a running Pomodoro counts as company
+  if (pomoActive() || mode == MD_STUDY) lastPetAt = now;    // a running Pomodoro or Study mode counts as company
   if (!lonely && (state == ST_IDLE || state == ST_SLEEPY) && now - lastPetAt >= sadAfterMs) {
     lonely = true;
     Out.println(F("Nobody has petted me for a while..."));
@@ -788,12 +878,12 @@ void msgPush(const char* title, const char* text, uint8_t kind = 0) {
   portEXIT_CRITICAL(&netMux);
 }
 
-// ---------- Reminder: drink water. It stays until the pet is touched. ----------
-unsigned long waterEveryMs = 45UL * 60000UL;
-unsigned long nextWaterAt = 0, remindQuietUntil = 0;
+// ---------- Reminders: water, food, miss you. They stay until the pet is touched. ----------
+unsigned long waterEveryMs = 45UL * 60000UL, foodEveryMs = 60UL * 60000UL;
+unsigned long nextWaterAt = 0, nextFoodAt = 0, nextMissAt = 0, remindQuietUntil = 0;
 
-void remindNow(unsigned long now) {
-  msgPush("Water", "Drink/water", 1);
+void remindNow(uint8_t kind, unsigned long now) {
+  if (kind == 1) msgPush("Water", "Drink/water", 1);
   remindQuietUntil = now + 180000UL;                       // at least 3 min between reminders
 }
 
@@ -801,8 +891,18 @@ void reminderUpdate(unsigned long now) {
   static bool onScreen = false;
   if (state == ST_MESSAGE) { onScreen = true; return; }
   if (onScreen) { onScreen = false; remindQuietUntil = now + 180000UL; }   // 3 quiet minutes after each dismissal
+  if (mode == MD_LOOK && state == ST_SLEEPY) return;                        // sleep until next touch in look mode
   if (msgN > 0 || (long)(now - remindQuietUntil) < 0) return;               // one at a time
-  if ((long)(now - nextWaterAt) >= 0) { nextWaterAt = now + waterEveryMs; remindNow(now); }
+  if ((long)(now - nextWaterAt) >= 0) { nextWaterAt = now + waterEveryMs; remindNow(1, now); }
+}
+
+// Study mode: every 30 min show "good work jaan, keep going" for 15 s.
+void studyUpdate(unsigned long now) {
+  if (mode != MD_STUDY) return;
+  if (msgN == 0 && (long)(now - nextStudyMsgAt) >= 0) {
+    msgPush("Study", "good work jaan, keep going", 4);
+    nextStudyMsgAt = now + STUDY_MSG_EVERY_MS;
+  }
 }
 
 // Called every loop: when the pet is free, show the next waiting message.
@@ -813,13 +913,15 @@ void messageUpdate(unsigned long now) {
   for (int i = 1; i < msgN; i++) msgQ[i - 1] = msgQ[i];
   msgN--;
   portEXIT_CRITICAL(&netMux);
-  msgShowMs = constrain(5000UL + strlen(msgNow.m) * 70UL, 6000UL, 16000UL);   // longer text stays longer
+  msgShowMs = (msgNow.kind == 4) ? STUDY_MSG_SHOW_MS
+                                 : constrain(5000UL + strlen(msgNow.m) * 70UL, 6000UL, 16000UL);   // longer text stays longer
   lastActivity = now;
   setState(ST_MESSAGE);
+  if (msgNow.kind == 1) playSound("water");
   Out.printf("Message: %s - %s\n", msgNow.t, msgNow.m);
 }
 
-// Big centred lines ("/" splits them) for the water reminder, with a small drop.
+// Big centred lines ("/" splits them) for the three reminders, with a small icon.
 void drawReminder(unsigned long ms) {
   char buf[40];
   strlcpy(buf, msgNow.m, sizeof buf);
@@ -832,9 +934,12 @@ void drawReminder(unsigned long ms) {
   int y0 = (64 - (16 * n - 2)) / 2;
   for (int i = 0; i < n; i++) {
     int w = strlen(ln[i]) * 12 - 2;
-    int x = (area - w) / 2;
-    display.setCursor(x, y0 + i * 16);
+    int extra = (msgNow.kind == 3 && i == n - 1) ? 15 : 0; // room for the heart after the last word
+    int x = (area - w - extra) / 2;
+    int sh = msgNow.kind == 2 ? (((ms / 120) % 2) ? 1 : -1) : 0;   // hungry tummy rumble
+    display.setCursor(x + sh, y0 + i * 16);
     display.print(ln[i]);
+    if (extra) heartSized(x + w + 6 + 4, y0 + i * 16 + 7, ((ms % 700) < 160) ? 3 : 2);
   }
   if (msgNow.kind == 1) {                                  // water drop, bobbing
     int by = lroundf(sinf(ms / 250.0f) * 2);
@@ -847,8 +952,8 @@ void drawReminder(unsigned long ms) {
 
 // Perk-up with the surprised eyes, then the text. A touch dismisses it.
 void drawMessage(unsigned long ms) {
-  if (ms < 700) { drawSurprised(ms); return; }
-  if (msgNow.kind) { drawReminder(ms - 700); return; }
+  if (msgNow.kind != 4 && ms < 700) { drawSurprised(ms); return; }
+  if (msgNow.kind && msgNow.kind != 4) { drawReminder(ms - 700); return; }
   display.fillRect(0, 0, 128, 10, SSD1306_WHITE);
   display.setTextSize(1);
   display.setTextColor(SSD1306_BLACK);
@@ -883,13 +988,35 @@ const char* stateName() {
   }
 }
 
+const char* modeName() {
+  switch (mode) {
+    case MD_STUDY: return "STUDY";
+    case MD_LOOK:  return "LOOK";
+    default:       return "NORMAL";
+  }
+}
+
+void setMode(Mode m, unsigned long now) {
+  mode = m;
+  lastActivity = now;
+  lastPetAt = now;
+  idleAct = IA_NONE;
+  if (m == MD_STUDY) {
+    nextStudyMsgAt = now + STUDY_MSG_EVERY_MS;
+    lonely = false;
+    if (state == ST_SLEEPY || state == ST_SAD || state == ST_HAPPY || state == ST_SURPRISED) setState(ST_IDLE);
+  }
+  Out.printf("Mode: %s\n", modeName());
+}
+
 void printHelp() {
   Out.println(F("Commands (type, then press Enter):"));
   Out.println(F("  HELP              this list"));
   Out.println(F("  STATUS            current state, timers and sensor levels"));
+  Out.println(F("  MODE NORMAL|STUDY|LOOK   switch pet mode (shortcuts: STUDY, LOOK)"));
   Out.println(F("  MOOD HAPPY|SURPRISED|IDLE|SLEEPY|SAD"));
-  Out.println(F("  REMIND WATER      show the water reminder now (a tap dismisses it)"));
-  Out.println(F("  WATER <min>       how often the water reminder comes (default 45)"));
+  Out.println(F("  REMIND WATER|FOOD|MISS   show a reminder now (taps dismiss it)"));
+  Out.println(F("  WATER <min> / FOOD <min>   how often those reminders come (default 45 / 60)"));
   Out.println(F("  MSG title|text    show a test message"));
   Out.println(F("  CONFUSED          play the confused look now (it also happens on its own)"));
   Out.println(F("  SAD AFTER <min>   minutes without petting before it turns sad (default 30)"));
@@ -897,6 +1024,7 @@ void printHelp() {
   Out.println(F("  PET               same as a long press (excited happy)"));
   Out.println(F("  TAP / DOUBLE / LONG   fake a touch gesture"));
   Out.println(F("  SOUND TEST        fake a clap"));
+  Out.println(F("  MIC ON / MIC OFF  listen for claps / ignore them (shortcuts: MUTE, UNMUTE)"));
   Out.println(F("  MIC               mic monitor on/off (sound sensor tuning)"));
   Out.println(F("  MIC LEARN         clap ~5 times for 15 s and it sets its own clap limits"));
   Out.println(F("  MIC SET MAXMS|EDGES|QUIET <n>   set limits by hand; MIC RESET = defaults"));
@@ -909,7 +1037,7 @@ void printHelp() {
 void printStatus() {
   unsigned long now = millis();
   unsigned long idleFor = now - lastActivity;
-  Out.printf("State: %s (for %lu s)\n", stateName(), (now - stateStart) / 1000);
+  Out.printf("State: %s (for %lu s)   Mode: %s\n", stateName(), (now - stateStart) / 1000, modeName());
   {
     unsigned long since = (now - lastPetAt) / 1000UL;
     if (lonely) Out.printf("Last petted: %lu min ago (feeling lonely)\n", since / 60);
@@ -933,6 +1061,7 @@ void printStatus() {
   Out.printf("Mic noise: %lu changes in last 10 s (0 is ideal). Clap limits: %d changes, %lu ms\n",
              micNoise10s, clapMaxEdges, clapMaxMs);
   Out.printf("Phone link: %s\n", bleConnected ? "connected" : "advertising as CyberPet");
+  Out.printf("Mic listening: %s\n", micOn ? "ON" : "OFF (muted)");
   Out.printf("Mic monitor: %s   Touch debug: %s   Uptime: %lu s\n",
                 micMonitor ? "ON" : "OFF", gestureDebug ? "ON" : "OFF", now / 1000);
 }
@@ -952,10 +1081,25 @@ void runCommand(String line) {
   else if (line == "L") line = "LONG";
   else if (line == "W") line = "WAKE";
   else if (line == "M") line = "MIC";
+  else if (line == "MUTE") line = "MIC OFF";
+  else if (line == "UNMUTE") line = "MIC ON";
 
   unsigned long now = millis();
   if (line == "HELP" || line == "?") { printHelp(); return; }
   if (line == "STATUS")              { printStatus(); return; }
+
+  if (line.startsWith("MODE ")) {
+    String m = line.substring(5); m.trim();
+    if      (m == "NORMAL") setMode(MD_NORMAL, now);
+    else if (m == "STUDY")  setMode(MD_STUDY, now);
+    else if (m == "LOOK")   setMode(MD_LOOK, now);
+    else Out.println(F("Use: MODE NORMAL | STUDY | LOOK"));
+    return;
+  }
+  if (line == "STUDY" || line == "STUDY ON")  { setMode(MD_STUDY, now); return; }
+  if (line == "STUDY OFF")                    { setMode(MD_NORMAL, now); return; }
+  if (line == "LOOK"  || line == "LOOK ON")   { setMode(MD_LOOK, now); return; }
+  if (line == "LOOK OFF")                     { setMode(MD_NORMAL, now); return; }
 
   if (line.startsWith("MOOD ")) {
     String m = line.substring(5);
@@ -974,16 +1118,16 @@ void runCommand(String line) {
 
   if (line.startsWith("REMIND")) {
     String a = line.substring(6); a.trim();
-    if (a == "WATER") remindNow(now);
-    else Out.println(F("Use: REMIND WATER"));
+    if (a == "WATER") remindNow(1, now); else if (a == "FOOD") remindNow(2, now); else if (a == "MISS") remindNow(3, now);
+    else Out.println(F("Use: REMIND WATER|FOOD|MISS"));
     return;
   }
-  if (line.startsWith("WATER ")) {
-    long v = line.substring(6).toInt();
-    if (v < 1 || v > 600) { Out.println(F("Use: WATER <min> (1-600)")); return; }
-    waterEveryMs = v * 60000UL;
-    nextWaterAt = now + waterEveryMs;
-    Out.printf("Water reminder every %ld min, next one in %ld min.\n", v, v);
+  if (line.startsWith("WATER ") || line.startsWith("FOOD ")) {
+    bool w = line.startsWith("WATER ");
+    long v = line.substring(w ? 6 : 5).toInt();
+    if (v < 1 || v > 600) { Out.println(F("Use: WATER <min> or FOOD <min> (1-600)")); return; }
+    if (w) { waterEveryMs = v * 60000UL; nextWaterAt = now + waterEveryMs; } else { foodEveryMs = v * 60000UL; nextFoodAt = now + foodEveryMs; }
+    Out.printf("%s reminder every %ld min, next one in %ld min.\n", w ? "Water" : "Food", v, v);
     return;
   }
   if (line.startsWith("MSG")) {                    // MSG text   or   MSG title|text
@@ -1063,7 +1207,7 @@ void handleSerial() {
 
 // Picks an extra now and then. Runs every loop; does nothing outside plain idle.
 void idleExtras(unsigned long now) {
-  if (state != ST_IDLE || pomoPhase != PM_IDLE) { idleAct = IA_NONE; return; }
+  if (state != ST_IDLE || pomoPhase != PM_IDLE || mode != MD_NORMAL) { idleAct = IA_NONE; return; }
   if (idleAct != IA_NONE || now - stateStart < 2000) return;
   IdleAct next = IA_NONE;
   if (now - lastActivity >= CONFUSED_AFTER_MS && confusedFor != lastActivity) { next = IA_CONFUSED; confusedFor = lastActivity; }
@@ -1134,12 +1278,12 @@ void bleSay(const String& msg) {
 // Called every loop: run phone commands, announce changes, send one chunk.
 void bleLoop() {
   static bool wasConnected = false;
-  static int lastState = -1, lastPhase = -1, lastPaused = -1;
+  static int lastState = -1, lastPhase = -1, lastPaused = -1, lastMode = -1;
   static unsigned long connectedAt = 0;
 
   if (bleConnected && !wasConnected) {
     connectedAt = millis();
-    lastState = lastPhase = lastPaused = -1;       // resend mood and timer to the new connection
+    lastState = lastPhase = lastPaused = lastMode = -1; // resend mood, mode and timer to the new connection
     Out.bleOut = "";
     bleSay(String("Cyber Pet connected. State: ") + stateName() + "\n");
   }
@@ -1162,6 +1306,7 @@ void bleLoop() {
 
     // live updates
     if ((int)state != lastState)                                   bleSay(String("state: ") + stateName() + "\n");
+    if ((int)mode != lastMode)                                     bleSay(String("mode: ") + modeName() + "\n");
     if ((int)pomoPhase != lastPhase || (int)pomoPaused != lastPaused)
       bleSay(String("pomodoro: ") + pomoName() + (pomoPaused ? " (paused)" : "") + "\n");
 
@@ -1174,7 +1319,7 @@ void bleLoop() {
       bleTx->notify();
     }
   }
-  lastState = state; lastPhase = pomoPhase; lastPaused = pomoPaused;
+  lastState = state; lastPhase = pomoPhase; lastPaused = pomoPaused; lastMode = mode;
 }
 
 void setup() {
@@ -1182,6 +1327,7 @@ void setup() {
   Out.println(F("Cyber Pet online. Type HELP for commands."));
   pinMode(TOUCH_PIN, INPUT_PULLDOWN);
   pinMode(SOUND_PIN, INPUT_PULLDOWN);
+  pinMode(BUZZER_PIN, OUTPUT);
 
   Wire.begin(SDA_PIN, SCL_PIN);
   if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR)) {
@@ -1197,15 +1343,19 @@ void setup() {
 
   lastActivity = lastPetAt = millis();
   nextWaterAt = lastPetAt + waterEveryMs;
-  setState(ST_WAKING);                    // power-up: wake animation, then idle
+  nextFoodAt  = lastPetAt + foodEveryMs;                  // asks after the pet has been on for an hour
+  nextMissAt  = lastPetAt + random(1800000L, 5400000L);
+  wakeUp();                               // power-up: wake animation + melody, then idle
 }
 
 void loop() {
   handleSerial();
   handleInputs(millis());
   pomoUpdate(millis());
+  buzzerUpdate(millis());
   bleLoop();
   idleExtras(millis());
+  studyUpdate(millis());
   reminderUpdate(millis());
   messageUpdate(millis());
   reportMic(millis());
