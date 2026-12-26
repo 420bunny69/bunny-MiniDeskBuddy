@@ -71,6 +71,17 @@
   </section>
 
   <section class="card">
+    <h2>Mode</h2>
+    <div class="grid4">
+      <button data-cmd="MODE NORMAL">Normal</button>
+      <button data-cmd="MODE STUDY">Study</button>
+      <button data-cmd="MODE LOOK">Look</button>
+      <button data-cmd="MODE CLOCK">Clock</button>
+    </div>
+    <div class="row"><button id="synctime">Sync time</button></div>
+  </section>
+
+  <section class="card">
     <h2>Mood</h2>
     <div class="grid3">
       <button data-cmd="MOOD HAPPY">Happy</button>
@@ -102,20 +113,6 @@
   </section>
 
   <section class="card">
-    <h2>Message to pet (Wi-Fi)</h2>
-    <label for="topic">ntfy topic (same as NTFY_TOPIC in the sketch)</label>
-    <input id="topic" type="text" placeholder="cyberpet-change-me-1234" autocomplete="off">
-    <label for="mtitle" style="margin-top:10px">Title (optional)</label>
-    <input id="mtitle" type="text" maxlength="20" autocomplete="off">
-    <label for="mtext" style="margin-top:10px">Message</label>
-    <input id="mtext" type="text" maxlength="120" placeholder="Drink some water" autocomplete="off">
-    <label for="mwhen" style="margin-top:10px">Send at (optional, makes it a reminder, up to 3 days ahead)</label>
-    <input id="mwhen" type="datetime-local">
-    <div class="row"><button class="primary" id="msend">Send</button></div>
-    <p id="mnote" style="margin:8px 0 0;font-size:13px;color:var(--muted)"></p>
-  </section>
-
-  <section class="card">
     <h2>Console</h2>
     <div id="log" role="log"></div>
     <form id="form" class="row" style="margin-top:0">
@@ -134,7 +131,11 @@ const $ = id => document.getElementById(id);
 const enc = new TextEncoder(), dec = new TextDecoder();
 let device = null, rx = null, buf = '', queue = Promise.resolve();
 
-const controls = () => document.querySelectorAll('[data-cmd], #apply, #cmd, #form button');
+const controls = () => document.querySelectorAll('[data-cmd], #apply, #synctime, #cmd, #form button');
+
+function localEpoch() {
+  return Math.floor(Date.now() / 1000) - new Date().getTimezoneOffset() * 60;
+}
 
 function log(text, cls) {
   const line = document.createElement('div');
@@ -193,7 +194,7 @@ function send(cmd) {
 async function connect() {
   try {
     device = await navigator.bluetooth.requestDevice({
-      filters: [{ services: [SVC] }, { namePrefix: 'CyberPet' }],
+      filters: [{ services: [SVC] }, { namePrefix: 'bunny' }],
       optionalServices: [SVC]
     });
     device.addEventListener('gattserverdisconnected', () => {
@@ -208,6 +209,7 @@ async function connect() {
     await tx.startNotifications();
     buf = '';
     setConnected(true);
+    setTimeout(() => send('TIME ' + localEpoch()), 800);
   } catch (err) {
     if (err.name !== 'NotFoundError') log('Could not connect: ' + err.message, 'sys');
     rx = null; setConnected(false);
@@ -219,6 +221,8 @@ $('connect').addEventListener('click', () => {
 });
 
 document.querySelectorAll('[data-cmd]').forEach(b => b.addEventListener('click', () => send(b.dataset.cmd)));
+
+$('synctime').addEventListener('click', () => send('TIME ' + localEpoch()));
 
 $('apply').addEventListener('click', async () => {
   const vals = { FOCUS: $('f').value, SHORT: $('s').value, LONG: $('l').value, CYCLES: $('c').value };
@@ -234,25 +238,6 @@ $('form').addEventListener('submit', e => {
   const v = $('cmd').value.trim();
   if (v) send(v);
   $('cmd').value = '';
-});
-
-try { $('topic').value = localStorage.getItem('topic') || ''; } catch (e) {}
-const mnote = t => { $('mnote').textContent = t; };
-$('msend').addEventListener('click', async () => {
-  const topic = $('topic').value.trim(), text = $('mtext').value.trim(), title = $('mtitle').value.trim(), when = $('mwhen').value;
-  if (!topic || !text) { mnote('Enter the topic and a message.'); return; }
-  try { localStorage.setItem('topic', topic); } catch (e) {}
-  const headers = {};
-  if (title) headers['Title'] = title;
-  if (when) {
-    const ts = Math.floor(new Date(when).getTime() / 1000);
-    if (!(ts > Date.now() / 1000 + 10)) { mnote('Pick a time in the future.'); return; }
-    headers['X-Delay'] = String(ts);
-  }
-  try {
-    const r = await fetch('https://ntfy.sh/' + encodeURIComponent(topic), { method: 'POST', body: text, headers });
-    mnote(r.ok ? (when ? 'Reminder scheduled.' : 'Sent. The pet checks every 15 seconds.') : 'ntfy.sh answered ' + r.status + '.');
-  } catch (err) { mnote('Could not send: ' + err.message); }
 });
 
 if (!navigator.bluetooth) { $('unsupported').classList.remove('hide'); $('connect').disabled = true; }
