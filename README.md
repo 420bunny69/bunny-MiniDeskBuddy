@@ -234,7 +234,7 @@ Commands are limited to 40 characters. Web Bluetooth works in Chrome on Android 
 | `SAD_SHOW_MS` | 10 min | Timing block |
 | `CONFUSED_AFTER_MS` | 3 min | Idle extra section |
 | `TAP_MAX_MS`, `DOUBLE_GAP_MS`, `PET_HOLD_MS` | 600 / 550 / 3000 ms | Timing block, for gesture feel |
-| Clap limits | 400 ms quiet, 300 ms, 8 changes | `DEF_QUIET_MS`, `DEF_CLAP_MAX_MS`, `DEF_CLAP_MAX_EDGES` |
+| `Clap_limits` | 400 ms quiet, 300 ms, 8 changes | `DEF_QUIET_MS`, `DEF_CLAP_MAX_MS`, `DEF_CLAP_MAX_EDGES` |
 | `GREET_1` | "hello" | Wake-up greeting section |
 | `gestureDebug` | `true` | Prints touch timings, set `false` once you are happy |
 
