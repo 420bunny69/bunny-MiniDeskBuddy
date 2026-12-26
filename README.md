@@ -149,7 +149,7 @@ Defaults: 25 min focus, 5 min short break, 15 min long break, long break after e
 | `POMODORO SET FOCUS\|SHORT\|LONG\|CYCLES <n>` | Change lengths in minutes (1-180), applied to the next phase |
 | `POMODORO FAST` | Test speed, 1 minute = 1 second. Run again to go back to normal |
  
-The pet celebrates when a focus session ends, and wakes up with a perky cue when a break ends.
+The pet celebrates when a focus session ends, and wakes up with a perky cue when a break ends. 
  
 ## Reminders
  
@@ -162,6 +162,7 @@ Each reminder takes over the screen with big text and stays until you touch the 
 | Miss you | Random, every 30-90 min | "Miss You Jaan" with a beating heart |
  
 Only one shows at a time, with at least 3 quiet minutes between them. Change the water and food intervals with `WATER <min>` and `FOOD <min>`, or test with `REMIND WATER|FOOD|MISS`. The texts are in `remindNow()`; use `/` to split lines (3 lines of up to 10 characters fit).
+Reminders do not work when clock or pomodoro modes are going on; this is done so that the focus is on the mode and not the reminders
  
 ## Buzzer sounds
  
