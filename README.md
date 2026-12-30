@@ -272,4 +272,4 @@ The page must be opened over HTTPS in Chrome. Check that Bluetooth and location 
 - Single sketch, about 1,400 lines, no Wi-Fi.
 - State machine: `ST_IDLE`, `ST_HAPPY`, `ST_SURPRISED`, `ST_SLEEPY`, `ST_WAKING`, `ST_SAD`, `ST_MESSAGE`, plus a separate mode (`MD_NORMAL`, `MD_STUDY`, `MD_LOOK`) and Pomodoro phase.
 - Settings are not saved, so everything returns to the defaults after a power cycle.
-- Not included: a speaker/Bluetooth audio output, phone notification mirroring and an enclosure design
+- Not included: a speaker/Bluetooth audio output, phone notification mirroring and an enclosure design.
